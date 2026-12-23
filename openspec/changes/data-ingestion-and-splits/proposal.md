@@ -74,10 +74,12 @@ versioned, split data plus the tests that prove the splits are clean.
 - **Synthetic fixture ≠ Sparkov.** Fixture tests prove code paths and
   leakage properties, never model quality. Any number produced on the
   fixture is labelled as such.
-- **Kaggle access is on the author.** The fixture-based gate can pass
-  without Sparkov; the change is not archived until real-data
-  verification runs or the author explicitly defers it with the
-  deferral recorded here.
+- **Dataset access: resolved 2026-12-23.** The CC0 files were
+  downloaded from a public mirror and SHA-256-verified against the
+  canonical Kaggle hashes (see `data/README.md`); they are present in
+  `data/raw/`. A first mirror tried was Excel-truncated with
+  precision-destroyed card numbers and was rejected — checksum
+  verification is therefore part of the download script, not optional.
 - **HMAC secret handling:** ingestion needs the secret from env; a
   default dev secret is used for the fixture only and must never hash
   real card numbers. Enforced by refusing the dev secret when
@@ -91,6 +93,7 @@ versioned, split data plus the tests that prove the splits are clean.
 3. `openspec validate --all` passes.
 4. Split manifest on the fixture shows strictly increasing cut
    timestamps and target fractions within rounding.
-5. Real-data verification (closing step): Sparkov files ingested,
-   `data/README.md` facts filled from measurement, hashes recorded,
-   license noted — or explicit author deferral recorded in this file.
+5. Real-data verification (closing step): Sparkov files (already
+   downloaded + checksum-verified 2026-12-23, facts in
+   `data/README.md`) ingested through the new pipeline; ingestion
+   report matches the recorded facts.

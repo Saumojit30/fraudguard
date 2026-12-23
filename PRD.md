@@ -124,21 +124,33 @@ candidate did not:
 - It has merchant and cardholder coordinates, enabling geo-distance and
   impossible-travel features.
 
-All figures above are **to be verified at ingestion** (row counts, fraud
-rate, date range, schema) and recorded in `data/README.md` with file
-SHA-256 hashes. Nothing in this PRD claims them as measured until the
-ingestion change runs. The provided train/test files are concatenated
-and **re-split by us** (§5); we do not inherit Kaggle's split blindly.
+**Verified 2026-12-23** (files downloaded and checksum-verified, §4.2;
+full record in `data/README.md`): fraudTrain 1,296,675 rows, 7,506
+fraud (0.5789%), 2019-01-01 → 2020-06-21; fraudTest 555,719 rows,
+2,145 fraud (0.3860%), 2020-06-21 → 2020-12-31; 983 / 924 distinct
+cards per file, 693 distinct merchants observed (of the ~800 pool),
+14 categories, no duplicate `trans_num`, no nulls in checked columns.
+Total 1,852,394 rows, 9,651 fraud (0.521%). The provided train/test
+files are concatenated and **re-split by us** (§5); we do not inherit
+Kaggle's split blindly.
 
 ### 4.2 Acquisition and licensing
 
-- Kaggle download requires the author's account; the dataset is **never
-  committed** (`data/raw/` is gitignored). `scripts/download_data.py`
-  documents the manual step and verifies hashes/schema after placement.
-- License/terms of the Kaggle dataset must be checked and recorded in
-  `data/README.md` before any public repo push. If terms forbid
-  redistribution, that changes nothing operationally (we never ship the
-  data) but the README must say so.
+- The dataset is **CC0 1.0** (public domain dedication, per the Kaggle
+  data card). Kaggle itself requires an account, so acquisition uses a
+  public Hugging Face mirror (`SlimG/transactions`) of the same two
+  CSVs, **verified by SHA-256 against the canonical Kaggle file
+  hashes** (`fd713920…` fraudTrain, `12d553ab…` fraudTest — full
+  hashes in `data/README.md`). Both files verified OK on 2026-12-23
+  and are present in `data/raw/` (479 MB total, gitignored, never
+  committed). `scripts/download_data.py` (Change 1) reproduces this:
+  mirror download + checksum verification, Kaggle CLI as alternative.
+- **Mirror warning, learned the hard way:** another public mirror
+  (`dazzle-nu/CIS435-CreditCardFraudDetection`) was downloaded first
+  and **rejected** — it is Excel-truncated at 1,048,575 rows with
+  reformatted dates and precision-destroyed card numbers. Any future
+  re-download must pass checksum verification before use; row counts
+  alone would not have caught the precision loss.
 - **CI never needs Kaggle.** A seeded synthetic fixture generator
   (`src/fraudguard/data/synthetic.py`) produces a small dataset with the
   identical schema, planted velocity/amount fraud patterns, and known
@@ -842,10 +854,10 @@ evidence (test output, report, or measured number — not assertion):
   Each change is independently shippable/reportable, so stopping after
   Change 4 still leaves a defensible ML artifact (features +
   calibration + policy + evaluation) even without deployment.
-- **Kaggle access.** Real-data training depends on the author placing
-  Sparkov files in `data/raw/`. Everything else (fixture, tests, API,
-  simulator) proceeds without it; Change 1's gate is fixture-based,
-  with real-data verification as its closing step.
+- **Dataset access.** Resolved 2026-12-23: CC0 dataset acquired from
+  a public mirror and checksum-verified against the canonical Kaggle
+  hashes (§4.2); files present in `data/raw/`. Residual risk is only
+  re-download integrity, covered by mandatory checksum verification.
 
 ## 21. Open decisions for the author
 
@@ -853,9 +865,9 @@ Recommendations are the defaults already written into this PRD;
 overriding any of them is a one-line PRD amendment before the relevant
 change starts.
 
-1. **Dataset:** Sparkov as primary (§4.1). Needs the author's Kaggle
-   download placed in `data/raw/` when Change 1 reaches real-data
-   verification.
+1. **Dataset:** Sparkov as primary (§4.1). ~~Needs the author's Kaggle
+   download~~ — resolved 2026-12-23, downloaded from a CC0 mirror and
+   checksum-verified (§4.2); no author action needed.
 2. **Cost defaults:** §9.2 table. Accept as sensitivity-tested
    assumptions, or supply preferred values.
 3. **Review/block caps:** 2% / 0.5% (§9.3).

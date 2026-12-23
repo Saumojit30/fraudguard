@@ -21,10 +21,11 @@ evidence (test counts, report values) noted next to the item.
       HMAC `cc_num` → `card_token` (refuse dev secret for raw data),
       derive `channel`, UTC timestamps, sorted parquet output,
       `IngestionReport` with hashes/counts/fraud rate/date range
-- [ ] B.3 `scripts/download_data.py`: manual-Kaggle instructions +
-      presence/schema/hash verification; no credential handling
-- [ ] B.4 `data/README.md`: provenance + license placeholder marked
-      UNVERIFIED until real-data verification
+- [ ] B.3 `scripts/download_data.py`: mirror download (Kaggle CLI if
+      configured) + mandatory SHA-256 verification against canonical
+      hashes; no credential handling
+- [x] B.4 `data/README.md`: provenance, CC0 license, verified hashes
+      and measured facts (done 2026-12-23, pre-implementation)
 
 ## C. Synthetic fixture
 
@@ -61,9 +62,8 @@ evidence (test counts, report values) noted next to the item.
 
 - [ ] F.1 `pytest` green, `ruff check .` clean,
       `openspec validate --all` passes — outputs recorded
-- [ ] F.2 Real-data verification: author places Sparkov files in
-      `data/raw/`; ingestion run; measured facts + hashes + license
-      written to `data/README.md`; PRD §4.1 figures confirmed or PRD
-      amended. (Or explicit author deferral recorded in proposal.md.)
+- [ ] F.2 Real-data verification: files already in `data/raw/`
+      (checksum-verified 2026-12-23); ingestion run through the new
+      pipeline; report matches `data/README.md` measured facts
 - [ ] F.3 Commit with receipts (test counts, manifest summary);
       report gate result to author before proposing Change 2
