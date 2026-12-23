@@ -114,8 +114,9 @@ def logistic_coefficients(pipeline: Pipeline) -> dict[str, float]:
 
 # ---------------------------------------------------------------- LightGBM
 def _lgb_frame(df: pd.DataFrame) -> pd.DataFrame:
-    X, _ = xy(df)
-    X = X.copy()
+    # Features only: prediction must not require the label column
+    # (serving/cold-start frames have no is_fraud).
+    X = df[FEATURE_COLUMNS].copy()
     for col in CATEGORICAL_FEATURES:
         X[col] = X[col].astype("category")
     return X
