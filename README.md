@@ -162,8 +162,10 @@ blueprint (secrets via dashboard, never git).
   The evaluated policy is served as-is with a
   `FIRST_TRANSACTION_FOR_CARD` reason code, no silent cap.
 - **Latency target missed locally** (above). Postgres store is
-  implemented behind the same protocol and verified by CI
-  against a real Postgres; SQLite is the locally verified path.
+  implemented behind the same protocol, with parity tests wired
+  into CI against a real Postgres service container; until the
+  first CI run after push, SQLite is the only verified path and
+  the Postgres store is unverified.
 - Small-amount fraud is largely approved by design ($25–100
   band recall 0.647): under the stated costs, reviewing it
   costs more than the fraud. Change the costs, change the
