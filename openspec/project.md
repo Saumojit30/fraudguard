@@ -15,8 +15,9 @@ Status: Changes 1-4 (data/splits, point-in-time features,
 training/calibration, cost policy + frozen test evaluation)
 implemented, gates passed, archived 2026-12-23. Test verdict:
 PR-AUC 0.9508, calibration gate PASS, policy cost $432/10k vs
-$14,415 approve-all. Change 5 (scoring API) proposal drafted,
-awaiting approval.
+$14,415 approve-all. Change 5 (scoring API) implemented and archived 2026-12-23
+(local smoke p50 83 ms after covering-index fix). Change 6
+(simulator and load test) proposal drafted, awaiting approval.
 Every PRD number not yet measured by a change is a TARGET or an
 assumption.
 
