@@ -178,6 +178,28 @@ and **re-split by us** (§5); we do not inherit Kaggle's split blindly.
 | `trans_num` | Transaction ID; idempotency key |
 | `is_fraud` | Target |
 
+### 4.5 Size and compute budget (estimates, verified at ingestion)
+
+1.85M rows sounds large; for tabular ML it is small-to-medium, and the
+size is load-bearing: at ~0.5% prevalence it yields ~9,600 fraud
+cases, so even the 10% calibrate/policy splits hold ~950 positives
+each — enough for calibration curves, ECE, and bootstrap CIs. A 100k-row
+dataset at realistic prevalence would starve every split after train.
+
+| Resource | Estimate | Notes |
+|---|---|---|
+| Raw CSVs on disk | a few hundred MB | Kaggle download; gitignored, never committed |
+| Processed parquet | ~50–100 MB | PII dropped, 11 canonical columns, compressed |
+| RAM, canonical frame | ~100–200 MB | With category/float32 dtype discipline; naive object-string pandas can reach ~1 GB, still within this VM's ~6–8 GB |
+| Feature engineering | minutes, CPU | Groupby/rolling over ~1,000 cards; copies are the memory risk, managed with float32 + in-place ops |
+| One LightGBM fit (train split ~925k × ~30 features) | ~0.5–2 min CPU | Histogram method; the 40-trial search budget (§7.2) is therefore ~20–60 min wall time — the real cost, capped in advance |
+| History store | 1.85M indexed rows | Trivial for Postgres/SQLite; simulator bulk-seeds history and replays only 1k–10k transactions, never the full test split through HTTP |
+
+If download size ever becomes the blocker, the correct shrink is a
+**contiguous time window** (e.g. last 12 months), never random row
+subsampling — thinning transactions destroys the velocity features
+the project exists to demonstrate.
+
 ## 5. Splitting strategy
 
 Five chronological splits by transaction timestamp (fractions by row
