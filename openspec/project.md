@@ -11,10 +11,12 @@ design decisions, and rationale live in `PRD.md` (v2.0, 2026-12-23);
 this file records only what OpenSpec work must obey. Where this file
 and the PRD disagree, the PRD wins and this file gets fixed.
 
-Status: Changes 1-3 (data/splits, point-in-time features,
-training/calibration) implemented, gates passed, archived
-2026-12-23. Change 4 (cost policy and evaluation) proposal
-drafted, awaiting approval. Policy/test splits still untouched.
+Status: Changes 1-4 (data/splits, point-in-time features,
+training/calibration, cost policy + frozen test evaluation)
+implemented, gates passed, archived 2026-12-23. Test verdict:
+PR-AUC 0.9508, calibration gate PASS, policy cost $432/10k vs
+$14,415 approve-all. Change 5 (scoring API) proposal drafted,
+awaiting approval.
 Every PRD number not yet measured by a change is a TARGET or an
 assumption.
 
