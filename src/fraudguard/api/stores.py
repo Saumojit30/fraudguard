@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS decisions (
     transaction_id TEXT PRIMARY KEY,
     request_hash TEXT NOT NULL,
     response_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    card_token TEXT
 );
 CREATE TABLE IF NOT EXISTS card_profiles (
     card_token TEXT PRIMARY KEY,
@@ -37,6 +38,10 @@ class ApiStore:
         self._lock = threading.Lock()  # writes only
         self._local = threading.local()
         self._conn.executescript(_SCHEMA)
+        # Migration-safe: pre-Change-7 DBs lack decisions.card_token.
+        cols = [r[1] for r in self._conn.execute("PRAGMA table_info(decisions)")]
+        if "card_token" not in cols:
+            self._conn.execute("ALTER TABLE decisions ADD COLUMN card_token TEXT")
         self._conn.commit()
 
     @property
@@ -67,7 +72,7 @@ class ApiStore:
     ) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT OR IGNORE INTO decisions VALUES (?,?,?,?)",
+                "INSERT OR IGNORE INTO decisions VALUES (?,?,?,?,NULL)",
                 (transaction_id, request_hash, json.dumps(response), created_at),
             )
             self._conn.commit()
@@ -84,8 +89,9 @@ class ApiStore:
         """
         with self._lock:
             self._conn.execute(
-                "INSERT OR IGNORE INTO decisions VALUES (?,?,?,?)",
-                (transaction_id, request_hash, json.dumps(response), created_at),
+                "INSERT OR IGNORE INTO decisions VALUES (?,?,?,?,?)",
+                (transaction_id, request_hash, json.dumps(response),
+                 created_at, history_row[1]),
             )
             self._conn.execute(
                 "INSERT OR IGNORE INTO transaction_history "
@@ -114,6 +120,23 @@ class ApiStore:
                 (card_token, lat, long),
             )
             self._conn.commit()
+
+    def erase_card(self, card_token: str) -> dict[str, int]:
+        """GDPR-style erasure (PRD §15): history + decisions + profile.
+
+        The append-only audit stream is NOT rewritten; audit events
+        carry tokens/amounts/decisions only, no PII. Tension
+        documented in README.
+        """
+        counts: dict[str, int] = {}
+        with self._lock:
+            for table in ("transaction_history", "decisions", "card_profiles"):
+                cur = self._conn.execute(
+                    f"DELETE FROM {table} WHERE card_token=?", (card_token,)  # noqa: S608
+                )
+                counts[table] = cur.rowcount
+            self._conn.commit()
+        return counts
 
     def ping(self) -> bool:
         self._conn.execute("SELECT 1").fetchone()

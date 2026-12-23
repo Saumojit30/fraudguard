@@ -36,8 +36,8 @@ PRD queue; after it, the project is presentable as-is.
   response always comes from the champion. Divergence rate in
   metrics.
 - **Promotion gate**: `scripts/promote.py` — the only path from
-  candidate bundle to serving config. Checks checksums, ECE
-  gate, cost vs champion on the Policy protocol (never test),
+  candidate bundle to serving config. Checks checksums, ECE gate on the Policy split (held out from calibrator
+  fitting), cost vs champion on the Policy protocol (never test),
   parity tests green; writes the version pointer only if all
   pass. No manual "just deploy this file" path.
 - **Rollback rehearsal**: repoint version config to the previous

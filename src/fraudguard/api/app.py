@@ -33,6 +33,7 @@ from fraudguard.features.definitions import (
 )
 from fraudguard.features.history import CardSummary, SqliteHistoryStore
 from fraudguard.models.artifacts import ArtifactError, load_bundle
+from fraudguard.monitoring import DriftMonitor
 from fraudguard.policy.costs import APPROVE, REVIEW, CostParams, Multipliers, decide
 from fraudguard.policy.reasons import reason_codes
 
@@ -54,19 +55,36 @@ class ApiConfig:
     outbox_path: str = "artifacts/audit_outbox.jsonl"
     amount_ceiling: float = 100_000.0
     rate_limit_rps: float = 100.0
+    database_url: str | None = None
+    challenger_bundle_dir: str | None = None
+    drift_reference_path: str | None = None
 
     @classmethod
     def from_env(cls) -> ApiConfig:
         key = os.environ.get("FRAUDGUARD_API_KEY")
         if not key:
             raise RuntimeError("FRAUDGUARD_API_KEY is required (no default key)")
+        bundle_dir = os.environ.get("FRAUDGUARD_BUNDLE_DIR", "artifacts/candidate")
+        policy_path = os.environ.get("FRAUDGUARD_POLICY_PATH", "artifacts/policy.json")
+        pointer = os.environ.get("FRAUDGUARD_SERVING_POINTER")
+        if pointer and Path(pointer).exists():
+            # Promotion gate output wins over raw env paths: the
+            # pointer is only ever written by scripts/promote.py.
+            serving = json.loads(Path(pointer).read_text())
+            bundle_dir = serving["bundle_dir"]
+            policy_path = serving["policy_path"]
         return cls(
             api_key=key,
-            bundle_dir=os.environ.get("FRAUDGUARD_BUNDLE_DIR", "artifacts/candidate"),
-            policy_path=os.environ.get("FRAUDGUARD_POLICY_PATH", "artifacts/policy.json"),
+            bundle_dir=bundle_dir,
+            policy_path=policy_path,
             db_path=os.environ.get("FRAUDGUARD_DB_PATH", "artifacts/fraudguard.db"),
             amount_ceiling=float(os.environ.get("FRAUDGUARD_AMOUNT_CEILING", "100000")),
             rate_limit_rps=float(os.environ.get("FRAUDGUARD_RATE_LIMIT_RPS", "100")),
+            database_url=os.environ.get("FRAUDGUARD_DATABASE_URL"),
+            challenger_bundle_dir=os.environ.get("FRAUDGUARD_CHALLENGER_BUNDLE_DIR"),
+            drift_reference_path=os.environ.get(
+                "FRAUDGUARD_DRIFT_REFERENCE", "artifacts/drift_reference.json"
+            ),
         )
 
 
@@ -147,12 +165,39 @@ def create_app(
     metrics = Metrics()
     limiter = RateLimiter(config.rate_limit_rps)
 
-    Path(config.db_path).parent.mkdir(parents=True, exist_ok=True)
-    api_store = ApiStore(config.db_path)
-    history = history_store or SqliteHistoryStore(config.db_path)
-    audit = AuditWriter(
-        audit_sink or SqliteAuditSink(config.db_path), config.outbox_path
-    )
+    if config.database_url:
+        from fraudguard.postgres_stores import (
+            PostgresApiStore,
+            PostgresAuditSink,
+            PostgresHistoryStore,
+        )
+
+        api_store: Any = PostgresApiStore(config.database_url)
+        history = history_store or PostgresHistoryStore(config.database_url)
+        default_sink: Any = PostgresAuditSink(config.database_url)
+    else:
+        Path(config.db_path).parent.mkdir(parents=True, exist_ok=True)
+        api_store = ApiStore(config.db_path)
+        history = history_store or SqliteHistoryStore(config.db_path)
+        default_sink = SqliteAuditSink(config.db_path)
+    audit = AuditWriter(audit_sink or default_sink, config.outbox_path)
+
+    # Challenger (shadow) bundle: optional, never governs readiness.
+    challenger: dict[str, Any] | None = None
+    shadow = {"scored": 0, "diverged": 0, "errors": 0, "configured": False}
+    if config.challenger_bundle_dir:
+        shadow["configured"] = True
+        try:
+            c_model, c_cal, c_meta = load_bundle(config.challenger_bundle_dir)
+            challenger = {"model": c_model, "calibrator": c_cal, "metadata": c_meta}
+        except (ArtifactError, OSError, KeyError, ValueError):
+            shadow["errors"] += 1
+
+    drift_ref = None
+    if config.drift_reference_path and Path(config.drift_reference_path).exists():
+        with contextlib.suppress(OSError, ValueError):
+            drift_ref = json.loads(Path(config.drift_reference_path).read_text())
+    drift = DriftMonitor(drift_ref)
 
     try:
         model, calibrator, metadata = load_bundle(config.bundle_dir)
@@ -210,7 +255,26 @@ def create_app(
             "audit_queue_depth": audit.depth,
             "audit_spilled_to_outbox": audit.spilled,
             "audit_dropped": audit.dropped,
+            "shadow": {
+                **shadow,
+                "divergence_rate": (
+                    shadow["diverged"] / shadow["scored"] if shadow["scored"] else 0.0
+                ),
+            },
         }
+
+    @app.get("/v1/metrics/drift")
+    def metrics_drift(x_api_key: str | None = Header(default=None)) -> dict[str, Any]:
+        require_auth(x_api_key)
+        return drift.report()
+
+    @app.delete("/v1/cards/{card_token}")
+    def erase_card(
+        card_token: str, x_api_key: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        require_auth(x_api_key)
+        counts = api_store.erase_card(card_token)
+        return {"card_token": card_token, "deleted": counts}
 
     @app.post("/v1/score")
     def score(
@@ -306,7 +370,32 @@ def create_app(
                     req.merchant_lat, req.merchant_long, decision,
                 ),
             )
-        audit.enqueue({**response, "created_at": created_at, "request_hash": request_hash})
+        audit_event = {**response, "created_at": created_at, "request_hash": request_hash}
+        if challenger is not None:
+            try:
+                c_raw = challenger["model"].predict_score(frame)
+                c_p = float(
+                    np.asarray(challenger["calibrator"].predict(c_raw), dtype=float)[0]
+                )
+                c_decision = str(
+                    decide(
+                        np.array([c_p]), np.array([req.amount]),
+                        state["params"], state["mult"],
+                    )[0]
+                )
+                shadow["scored"] += 1
+                shadow["diverged"] += int(c_decision != decision)
+                audit_event["shadow"] = {
+                    "fraud_probability": c_p,
+                    "decision": c_decision,
+                    "model_version": str(
+                        challenger["metadata"].get("run_id", "unknown")
+                    ),
+                }
+            except Exception:
+                shadow["errors"] += 1
+        audit.enqueue(audit_event)
+        drift.record({**features, "fraud_probability": p})
         metrics.record(decision, degraded, inference_ms)
         return JSONResponse(content=response)
 

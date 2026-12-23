@@ -66,7 +66,8 @@
 
 - `scripts/promote.py --candidate <bundle> --policy <policy.json>`:
   1. checksum + schema verification of candidate bundle;
-  2. ECE on Calibrate protocol ≤ 0.02;
+  2. ECE on Policy split ≤ 0.02 (Calibrate ECE is in-sample
+     for the calibrator and meaningless);
   3. expected cost on Policy split ≤ champion cost × 1.02
      (non-inferiority margin) with caps holding;
   4. writes `artifacts/serving.json` pointer (bundle dir,

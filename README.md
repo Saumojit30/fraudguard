@@ -1,14 +1,170 @@
-# FraudGuard — Real-Time Credit Card Fraud Scoring Service
+# FraudGuard — real-time transaction fraud scoring
 
-Leakage-free fraud scoring: point-in-time velocity features computed
-server-side, calibrated probabilities, and amount-aware expected-cost
-decisions (APPROVE / REVIEW / BLOCK) under a review-capacity cap,
-served by a containerized FastAPI service with audit logging, drift
-monitoring, and a stream-replay simulator.
+A production-shaped fraud scoring system: server-side
+point-in-time velocity features, a calibrated LightGBM model,
+and an amount-aware expected-cost policy that decides
+**APPROVE / REVIEW / BLOCK** per transaction. Built change by
+change under OpenSpec (`openspec/`), against a written PRD
+(`PRD.md`) that answers, point by point, why the naive version
+of this project fails in production.
 
-**Status:** PRD + OpenSpec setup. No code yet — implementation follows
-the OpenSpec change queue, one approved change at a time.
+The design rule throughout: **every number below is measured,
+and every target that missed is stated as missed.**
 
-- Product requirements: [PRD.md](PRD.md)
-- OpenSpec context and conventions: [openspec/project.md](openspec/project.md)
-- First proposed change: [openspec/changes/data-ingestion-and-splits/](openspec/changes/data-ingestion-and-splits/)
+## Measured results (frozen test split, touched once)
+
+Dataset: Sparkov simulated transactions (CC0, SHA-256 verified),
+1,852,394 rows, 0.521% fraud. Five chronological splits
+(train/tune/calibrate/policy/test); test = 277,859 rows,
+924 fraud (0.333%).
+
+| Metric | Result |
+|---|---|
+| PR-AUC (prevalence baseline 0.0033) | **0.9508** |
+| ROC-AUC | 0.9988 |
+| Recall @ FPR 0.1% / 0.5% / 1% | 0.939 / 0.971 / 0.990 |
+| Calibration ECE (gate ≤ 0.02) | **0.000062 — PASS** |
+| Alert precision / recall | 0.516 / 0.952 |
+| Decision mix | 99.39% approve, 0.30% review, 0.32% block |
+
+Money, per 10k transactions under stated cost assumptions
+(chargeback fee $15, recovery 20%, review $5, block-legit
+$25 + 2%; sensitivity grid in the evaluation report):
+
+| Policy | Cost / 10k |
+|---|---|
+| Approve everything | $14,415 |
+| Rules baseline | $8,182 |
+| ML @ fixed 0.50 threshold | $1,125 |
+| **ML + expected-cost policy** | **$432** |
+
+Savings vs the best baseline: $692/10k, 95% cluster-bootstrap
+CI [$379, $1,008] (500 resamples by card).
+
+## Serving, measured
+
+- **Correctness replay:** 2,000 test transactions through the
+  real HTTP API, **100% decision agreement** with the offline
+  frozen pipeline — no train/serve skew.
+- **Load:** 20 req/s sustained on 1.5 shared CPUs, server
+  P50 38ms, **P99 421ms — the 50ms P99 target FAILS on this
+  machine** and is not claimed. Saturation ≈13–20 req/s
+  single worker; 2 workers measured worse (SQLite write
+  contention). Deployed latency will be reported separately
+  from local numbers, never conflated.
+- Optimization journey, measured: 3.2 → 20 req/s achieved via
+  per-thread SQLite connections and single-commit
+  decision+history writes; sequential client P50 218ms → 36ms.
+
+## How it works
+
+```mermaid
+flowchart LR
+    C[Client: authorization-time facts only] -->|POST /v1/score| API[FastAPI service]
+    API --> H[(History store<br/>SQLite / Postgres)]
+    H --> F[Server-side point-in-time features<br/>shared offline/online code, parity-tested]
+    F --> M[LightGBM + isotonic calibration<br/>checksum-verified bundle]
+    M --> P[Expected-cost policy<br/>amount-aware, review/block caps]
+    P --> D{APPROVE / REVIEW / BLOCK<br/>+ reason codes}
+    API --> A[Audit queue + outbox]
+    API --> DR[Drift PSI + shadow scoring]
+```
+
+Key decisions, and why:
+
+- **Trust boundary.** Clients never supply velocity features —
+  the schema rejects them (422). Features are computed
+  server-side from card history, strictly prior to the
+  transaction, with the same code offline and online
+  (parity-tested at 1e-9).
+- **Five splits, not two.** Train / tune / calibrate / policy /
+  test, chronological. Calibration and threshold-setting never
+  reuse tuning data; test is touched once per frozen candidate.
+- **Calibration before policy.** The cost policy consumes
+  probabilities, so isotonic calibration (selected by CV inside
+  the calibrate split) comes first, gated on ECE.
+- **Amount-aware decisions.** A fixed threshold contradicts
+  amount-dependent fraud cost. The policy compares expected
+  cost of approve/review/block per transaction, with
+  review ≤2% and block ≤0.5% capacity caps. On the policy
+  split the caps held unconstrained (multipliers 1.0).
+- **SMOTE was an ablation, and it lost.** Near-tie on PR-AUC
+  (0.9800 vs 0.9807 tune), rejected on complexity. Class
+  weighting hurt ranking badly (logistic PR-AUC 0.66 → 0.45).
+- **Degraded modes decided in advance.** History store down →
+  transaction-only features, `degraded: true`, REVIEW floor
+  ≥$200. Audit down → bounded queue + JSONL outbox. Bundle
+  missing/corrupt → readiness 503, no fallback model.
+- **Promotion only through a gate.** Checksums, Policy-split
+  ECE, cost non-inferiority vs champion, caps — the serving
+  pointer is written only on full pass. Rollback = repoint +
+  restart, rehearsed (~3s to ready locally).
+- **Monitoring.** Drift PSI vs frozen training reference
+  (warn >0.1, alarm >0.2, insufficient-data state under 200
+  samples), champion/challenger shadow scoring with divergence
+  metrics, delayed-label (45-day maturation) replay evaluation
+  — labelled replay, never "live" precision/recall.
+
+## Run it
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/python scripts/download_data.py        # Sparkov, hash-verified
+PYTHONPATH=src .venv/bin/python -m pytest -q     # fixture-only, no data needed
+```
+
+Full pipeline (ingest → features → train → policy/evaluate →
+seed → serve) is scripted under `scripts/`; see `PRD.md` §17
+for the change queue that built it. Docker:
+
+```bash
+FRAUDGUARD_API_KEY=... docker compose up --build   # api + Postgres
+```
+
+The model bundle is not in git. A clean clone retrains it from
+the dataset script; the Dockerfile copies `artifacts/bundle` +
+`artifacts/policy.json` when present and verifies checksums at
+startup either way. Without a bundle the service reports
+readiness 503 honestly. `render.yaml` carries the Render
+blueprint (secrets via dashboard, never git).
+
+## API
+
+- `POST /v1/score` — API key, idempotent on `transaction_id`
+  (replay returns the stored response; same id, different
+  payload → 409). Unknown category scores as `__unknown__`;
+  non-USD → 422.
+- `GET /health/live`, `GET /health/ready` — liveness is
+  process-only; readiness requires bundle + store.
+- `GET /v1/metrics/summary`, `GET /v1/metrics/drift` —
+  authenticated; decision mix, latency percentiles, audit
+  depth, shadow divergence, drift PSI.
+- `DELETE /v1/cards/{card_token}` — erasure of history,
+  decisions, profile. The append-only audit stream is not
+  rewritten; it carries tokens/amounts/decisions only, no PII.
+  That retention tension is deliberate and documented.
+
+## Limitations — read before quoting any number
+
+- **Sparkov is simulated and separable.** Fraud median amount
+  ≈$390 vs legit ≈$48; real fraud is adversarial with far more
+  overlap. PR-AUC 0.95 is an on-Sparkov claim about pipeline
+  correctness, not expected production performance.
+- **Counterfactual history.** Blocked fraud in replay still
+  generated later velocity features; real blocking would change
+  the stream. Savings are inflated by this and by simulator
+  separability.
+- **Cost parameters are assumptions**, bounded by the
+  sensitivity grid ($313–$754/10k across scenarios), not
+  industry truth.
+- **Cold start is weak by measurement:** zero-history PR-AUC
+  0.873 vs 0.990 full-history, block rate exploding to ~4.7%.
+  The evaluated policy is served as-is with a
+  `FIRST_TRANSACTION_FOR_CARD` reason code, no silent cap.
+- **Latency target missed locally** (above). Postgres store is
+  implemented behind the same protocol and verified by CI
+  against a real Postgres; SQLite is the locally verified path.
+- Small-amount fraud is largely approved by design ($25–100
+  band recall 0.647): under the stated costs, reviewing it
+  costs more than the fraud. Change the costs, change the
+  answer — the sensitivity analysis shows by how much.

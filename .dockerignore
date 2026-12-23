@@ -1,0 +1,15 @@
+.git
+.venv
+__pycache__
+*.pyc
+data/
+openspec/
+tests/
+notebooks/
+artifacts/*.db
+artifacts/*.db-*
+artifacts/runs/
+artifacts/candidate-*/
+artifacts/sim_*.db
+artifacts/audit_outbox.jsonl
+.env

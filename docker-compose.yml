@@ -1,0 +1,30 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      FRAUDGUARD_API_KEY: ${FRAUDGUARD_API_KEY:?set FRAUDGUARD_API_KEY}
+      # Postgres when set; unset = SQLite on the volume below.
+      FRAUDGUARD_DATABASE_URL: postgresql://fraudguard:fraudguard@postgres:5432/fraudguard
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - api-data:/data
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fraudguard
+      POSTGRES_PASSWORD: fraudguard
+      POSTGRES_DB: fraudguard
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fraudguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+volumes:
+  api-data:
+  pg-data:

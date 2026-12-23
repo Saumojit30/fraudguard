@@ -1,0 +1,42 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fraudguard
+          POSTGRES_PASSWORD: fraudguard
+          POSTGRES_DB: fraudguard_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U fraudguard"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FRAUDGUARD_TEST_DATABASE_URL: postgresql://fraudguard:fraudguard@localhost:5432/fraudguard_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: ruff check .
+      - run: PYTHONPATH=src python -m pytest -q
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (no bundle in git; readiness must be 503, liveness 200)
+        run: |
+          mkdir -p artifacts
+          docker build -t fraudguard:ci .
+          docker run -d --name fg -e FRAUDGUARD_API_KEY=ci-key -p 8000:8000 fraudguard:ci
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/health/live && break || sleep 2
+          done
+          curl -sf http://127.0.0.1:8000/health/live
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/ready)
+          test "$code" = "503"
