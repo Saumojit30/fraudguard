@@ -250,8 +250,9 @@ Rules:
 
 The client sends only what an authorization request legitimately
 contains: `transaction_id`, `card_token`, `timestamp`, `amount`,
-`currency`, `merchant_id`, `merchant_category`, `channel`, and
-optionally merchant coordinates. **Velocity and history features are
+`currency`, `merchant_id`, `merchant_category`, and optionally
+merchant coordinates. (`channel` is **derived server-side** from the
+category suffix — see below — not client-supplied.) **Velocity and history features are
 computed server-side** from the history store. A client-supplied
 `transactions_last_24h` field does not exist in the API; if sent, it is
 ignored/rejected by strict schema validation.
@@ -262,8 +263,15 @@ Transaction features (from the request itself):
 
 - `log_amount`, amount band
 - hour-of-day (sin/cos), day-of-week, is-weekend, is-night (00–05)
-- merchant category (one-hot / native categorical), channel
-  (card-present POS vs. online)
+- merchant category (one-hot / native categorical), channel derived
+  from the category suffix (`_net` → online, `_pos` → pos, otherwise
+  `unknown`). Measured on the real data: only grocery/misc/shopping
+  carry suffixes, so **59% of rows are channel=unknown**. A real
+  processor knows the channel at authorization time, but this dataset
+  does not record it for most categories — so training and serving
+  both derive it by the same rule from category, rather than training
+  on `unknown` and serving on a client-supplied value the model never
+  saw. Category itself carries most of the signal anyway.
 - geo distance cardholder-home → merchant (haversine, log), missing flag
 
 History features (server-side, prior transactions of this `card_token`
@@ -577,7 +585,6 @@ Request — only authorization-time facts; no client-computed features:
   "currency": "USD",
   "merchant_id": "m_electronics_114",
   "merchant_category": "shopping_net",
-  "channel": "online",
   "merchant_lat": 40.71,
   "merchant_long": -74.00
 }

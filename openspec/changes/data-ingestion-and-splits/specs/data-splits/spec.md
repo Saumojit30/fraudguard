@@ -43,10 +43,15 @@ git SHA.
 ### Requirement: Future rows cannot change past assignments
 
 Appending transactions with later timestamps SHALL NOT change the
-ingested values or split assignment of earlier transactions.
+ingested values of earlier transactions, and SHALL NOT change their
+split assignment when splits are applied from the frozen manifest's
+cut timestamps. (Re-deriving fraction boundaries on a grown dataset
+would move them; freezing the manifest is what prevents that, and is
+how manifests are reused in practice.)
 
 #### Scenario: Future-invariance
 
-- **WHEN** extra future-dated rows are appended and ingestion plus
-  split assignment are re-run
-- **THEN** every original row keeps its values and its split
+- **WHEN** extra future-dated rows are appended, ingestion is re-run,
+  and splits are applied from the original manifest
+- **THEN** every original row keeps its values and its split, and the
+  future rows land in the test split
