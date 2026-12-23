@@ -5,3 +5,6 @@ scikit-learn>=1.5
 lightgbm>=4.3
 imbalanced-learn>=0.12
 joblib>=1.4
+
+fastapi>=0.115
+uvicorn>=0.32

@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 import sqlite3
 import statistics
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -113,6 +114,10 @@ CREATE TABLE IF NOT EXISTS transaction_history (
 );
 CREATE INDEX IF NOT EXISTS idx_history_card_ts
     ON transaction_history (card_token, timestamp);
+CREATE INDEX IF NOT EXISTS idx_history_card_cover
+    ON transaction_history
+    (card_token, timestamp, amount, merchant_id, merchant_category,
+     merch_lat, merch_long);
 """
 
 
@@ -125,11 +130,16 @@ class SqliteHistoryStore:
     (lexicographic order = chronological order for a fixed format)."""
 
     def __init__(self, path: str | Path = ":memory:") -> None:
-        self._conn = sqlite3.connect(str(path))
+        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._lock = threading.Lock()
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
 
     def append(self, record: HistoryRecord) -> bool:
+        with self._lock:
+            return self._append_locked(record)
+
+    def _append_locked(self, record: HistoryRecord) -> bool:
         cur = self._conn.execute(
             "INSERT OR IGNORE INTO transaction_history VALUES (?,?,?,?,?,?,?,?,?)",
             self._row(record),
@@ -174,15 +184,63 @@ class SqliteHistoryStore:
         return [self._record(row) for row in rows]
 
     def summary(self, card_token: str, before: pd.Timestamp) -> CardSummary:
-        rows = self._conn.execute(
-            """SELECT transaction_id, card_token, timestamp, amount,
-                      merchant_id, merchant_category, merch_lat, merch_long, decision
-               FROM transaction_history
-               WHERE card_token = ? AND timestamp < ?
-               ORDER BY timestamp, transaction_id""",
-            (card_token, _iso(before)),
-        ).fetchall()
-        return summarize_records([self._record(row) for row in rows])
+        """SQL-aggregate summary instead of loading all prior rows.
+
+        Equivalent to summarize_records over strictly-prior rows
+        (parity-tested); loading a card's full history per request
+        measured seconds on a cold 435MB store.
+        """
+        bound = _iso(before)
+        with self._lock:
+            agg = self._conn.execute(
+                """SELECT COUNT(*), MIN(timestamp), AVG(LN(amount)),
+                          AVG(LN(amount) * LN(amount))
+                   FROM transaction_history
+                   WHERE card_token=? AND timestamp<?""",
+                (card_token, bound),
+            ).fetchone()
+            n = int(agg[0])
+            if n == 0:
+                return CardSummary()
+            prev = self._conn.execute(
+                """SELECT timestamp, merch_lat, merch_long
+                   FROM transaction_history
+                   WHERE card_token=? AND timestamp<?
+                   ORDER BY timestamp DESC, transaction_id DESC LIMIT 1""",
+                (card_token, bound),
+            ).fetchone()
+            median_rows = self._conn.execute(
+                """SELECT amount FROM transaction_history
+                   WHERE card_token=? AND timestamp<?
+                   ORDER BY amount LIMIT 2 OFFSET ?""",
+                (card_token, bound, (n - 1) // 2),
+            ).fetchall()
+            merchants = self._conn.execute(
+                """SELECT DISTINCT merchant_id FROM transaction_history
+                   WHERE card_token=? AND timestamp<?""",
+                (card_token, bound),
+            ).fetchall()
+            categories = self._conn.execute(
+                """SELECT DISTINCT merchant_category FROM transaction_history
+                   WHERE card_token=? AND timestamp<?""",
+                (card_token, bound),
+            ).fetchall()
+        amounts = [float(r[0]) for r in median_rows]
+        median = amounts[0] if n % 2 == 1 else (amounts[0] + amounts[1]) / 2
+        log_mean = float(agg[2])
+        log_var = max(float(agg[3]) - log_mean**2, 0.0)
+        return CardSummary(
+            history_depth=n,
+            first_seen=pd.Timestamp(str(agg[1])),
+            prev_timestamp=pd.Timestamp(str(prev[0])),
+            prev_merch_lat=None if prev[1] is None else float(prev[1]),
+            prev_merch_long=None if prev[2] is None else float(prev[2]),
+            prior_amount_median=median,
+            prior_log_mean=log_mean,
+            prior_log_std=math.sqrt(log_var),
+            seen_merchant_ids=frozenset(str(r[0]) for r in merchants),
+            seen_categories=frozenset(str(r[0]) for r in categories),
+        )
 
     @staticmethod
     def _record(row: tuple[object, ...]) -> HistoryRecord:
