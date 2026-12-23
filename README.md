@@ -144,30 +144,77 @@ blueprint (secrets via dashboard, never git).
   rewritten; it carries tokens/amounts/decisions only, no PII.
   That retention tension is deliberate and documented.
 
-## Limitations — read before quoting any number
+## Limitations — what this system does not prove
 
-- **Sparkov is simulated and separable.** Fraud median amount
-  ≈$390 vs legit ≈$48; real fraud is adversarial with far more
-  overlap. PR-AUC 0.95 is an on-Sparkov claim about pipeline
-  correctness, not expected production performance.
-- **Counterfactual history.** Blocked fraud in replay still
-  generated later velocity features; real blocking would change
-  the stream. Savings are inflated by this and by simulator
-  separability.
-- **Cost parameters are assumptions**, bounded by the
-  sensitivity grid ($313–$754/10k across scenarios), not
-  industry truth.
-- **Cold start is weak by measurement:** zero-history PR-AUC
-  0.873 vs 0.990 full-history, block rate exploding to ~4.7%.
-  The evaluated policy is served as-is with a
-  `FIRST_TRANSACTION_FOR_CARD` reason code, no silent cap.
-- **Latency target missed locally** (above). Postgres store is
-  implemented behind the same protocol and verified by CI
-  against a real Postgres service container (run 51257272495,
-  both jobs green, including the Docker build with honest
-  readiness 503 without a bundle); SQLite is the locally
-  verified path.
-- Small-amount fraud is largely approved by design ($25–100
-  band recall 0.647): under the stated costs, reviewing it
-  costs more than the fraud. Change the costs, change the
-  answer — the sensitivity analysis shows by how much.
+If you take one section seriously, take this one. The numbers
+above are real measurements, but they measure this system on
+simulated data, on one small machine, under cost assumptions I
+chose. Here is what that means in plain terms.
+
+**The data is simulated, and easier than reality.**
+Sparkov generates fraud with a clear signature — fraudulent
+transactions are typically ~$390, legitimate ones ~$48 — so a
+model can separate them far more easily than real fraud, where
+attackers deliberately mimic normal spending. PR-AUC 0.95
+therefore proves the pipeline is correct (features, splits,
+calibration, policy all work end to end), not that a bank
+would see 0.95. On real data, expect materially worse ranking
+and a much harder precision/recall trade-off.
+
+**The savings number is an upper bound, not a forecast.**
+In replay, a transaction the system blocks still appears in
+the card's later history, because the dataset was recorded
+without this system intervening. In production, blocking
+changes what happens next — the fraudster adapts, retries
+smaller, or moves on. That feedback loop is absent here, so
+the $432-vs-$14,415 comparison overstates real savings. Treat
+it as "the policy logic is sound under these assumptions,"
+not "this saves 97%."
+
+**The money math depends on costs I assumed.**
+Review cost ($5), chargeback fee ($15), recovery rate (20%),
+and the cost of blocking a good customer ($25 + 2%) are
+plausible placeholders, not figures from a real issuer. The
+sensitivity grid shows the policy still wins across a range
+($313–$754 per 10k), but the exact decision boundaries —
+especially which small transactions get approved — move with
+these inputs. A real deployment starts by replacing them with
+the business's actual numbers.
+
+**New cards are the weak spot.**
+With no transaction history, the model has little context:
+measured PR-AUC drops from 0.990 (full history) to 0.873
+(zero history), and the block rate jumps to ~4.7% — the system
+blocks what it cannot contextualize, which in production
+means turning away new legitimate customers. This is served
+as evaluated, flagged with a `FIRST_TRANSACTION_FOR_CARD`
+reason code, rather than silently capped after evaluation.
+A production version needs a deliberate cold-start policy
+(e.g. step-up verification instead of blocking).
+
+**Small fraud mostly gets through — on purpose, but know it.**
+For $25–100 transactions, recall is only 0.647. That is the
+cost policy working as designed: reviewing a $40 transaction
+costs more than the expected fraud loss, so it approves. If
+your fraud problem is high-volume small-ticket testing, this
+policy shape is wrong for you until the costs say otherwise.
+
+**Latency is proven only up to a point.**
+The service sustained 20 req/s locally with P50 38ms, but P99
+was 421ms against a 50ms target — a miss, on 1.5 shared CPUs
+with SQLite. That tells you the request path has no
+catastrophic bottleneck (it started at 3.2 req/s before
+profiling), not that it meets a production latency SLO.
+Deployed numbers on real hardware with Postgres still need to
+be measured and will be reported separately, never blended
+with local ones.
+
+**What is verified, and where.**
+SQLite serving, the full test suite, and every metric above
+were measured locally. The Postgres store and Docker image
+are verified by CI against a real Postgres service container
+(run 51257272495, both jobs green). Nothing here has served
+real traffic, real chargebacks, or real adversaries — drift
+monitoring and shadow scoring exist precisely because the
+first real distribution shift is still ahead of this system,
+not behind it.
