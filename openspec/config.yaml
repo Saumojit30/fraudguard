@@ -1,0 +1,15 @@
+schema: spec-driven
+
+context: |
+  FraudGuard: real-time credit-card fraud scoring. Requirements and
+  design decisions live in PRD.md (v2.0); follow it. One OpenSpec
+  change at a time in the PRD section 17 queue order, proposal before
+  code, author approval before implementation. Every proposal states
+  out-of-scope items and threats to validity. Targets and assumptions
+  are labelled as such; only measured results are reported as results.
+  Leakage discipline is non-negotiable: chronological
+  train/tune/calibrate/policy/test splits, fitted statistics only on
+  their designated split, point-in-time features with offline/online
+  parity, label-availability lag for label-derived aggregates. The
+  test split is touched once per frozen candidate and never selects
+  between variants. No scope additions without a PRD amendment.
