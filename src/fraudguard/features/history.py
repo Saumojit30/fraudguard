@@ -130,10 +130,33 @@ class SqliteHistoryStore:
     (lexicographic order = chronological order for a fixed format)."""
 
     def __init__(self, path: str | Path = ":memory:") -> None:
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
-        self._lock = threading.Lock()
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        self._path = str(path)
+        self._lock = threading.Lock()  # writes only; reads are per-thread
+        self._local = threading.local()
+        # Shared in-memory DBs cannot use per-thread connections.
+        self._shared = self._new_conn() if self._path == ":memory:" else None
+        conn = self._conn
+        conn.executescript(_SCHEMA)
+        conn.commit()
+
+    def _new_conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._path, check_same_thread=False, timeout=30)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-64000")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        if self._shared is not None:
+            return self._shared
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._new_conn()
+            self._local.conn = conn
+        return conn
 
     def append(self, record: HistoryRecord) -> bool:
         with self._lock:
@@ -148,6 +171,10 @@ class SqliteHistoryStore:
         return cur.rowcount == 1
 
     def append_many(self, records: list[HistoryRecord]) -> int:
+        with self._lock:
+            return self._append_many_locked(records)
+
+    def _append_many_locked(self, records: list[HistoryRecord]) -> int:
         cur = self._conn.executemany(
             "INSERT OR IGNORE INTO transaction_history VALUES (?,?,?,?,?,?,?,?,?)",
             [self._row(r) for r in records],
@@ -191,7 +218,7 @@ class SqliteHistoryStore:
         measured seconds on a cold 435MB store.
         """
         bound = _iso(before)
-        with self._lock:
+        if True:
             agg = self._conn.execute(
                 """SELECT COUNT(*), MIN(timestamp), AVG(LN(amount)),
                           AVG(LN(amount) * LN(amount))

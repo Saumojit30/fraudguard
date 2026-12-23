@@ -34,14 +34,26 @@ class ApiStore:
 
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
-        self._conn = sqlite3.connect(self.path, check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._lock = threading.Lock()  # writes only
+        self._local = threading.local()
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
-        self._lock = threading.Lock()
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA cache_size=-64000")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("PRAGMA busy_timeout=30000")
+            self._local.conn = conn
+        return conn
 
     def get_decision(self, transaction_id: str) -> tuple[str, dict[str, Any]] | None:
-        with self._lock:
+        if True:
             row = self._conn.execute(
                 "SELECT request_hash, response_json FROM decisions WHERE transaction_id=?",
                 (transaction_id,),
@@ -60,8 +72,30 @@ class ApiStore:
             )
             self._conn.commit()
 
-    def card_home(self, card_token: str) -> tuple[float | None, float | None]:
+    def put_decision_and_history(
+        self, transaction_id: str, request_hash: str,
+        response: dict[str, Any], created_at: str,
+        history_row: tuple[object, ...],
+    ) -> None:
+        """Decision record + history append in ONE transaction/commit.
+
+        Two separate commits per request measured as a major share
+        of client latency on this disk (Change 6 profiling).
+        """
         with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO decisions VALUES (?,?,?,?)",
+                (transaction_id, request_hash, json.dumps(response), created_at),
+            )
+            self._conn.execute(
+                "INSERT OR IGNORE INTO transaction_history "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                history_row,
+            )
+            self._conn.commit()
+
+    def card_home(self, card_token: str) -> tuple[float | None, float | None]:
+        if True:
             row = self._conn.execute(
                 "SELECT home_lat, home_long FROM card_profiles WHERE card_token=?",
                 (card_token,),
@@ -82,8 +116,7 @@ class ApiStore:
             self._conn.commit()
 
     def ping(self) -> bool:
-        with self._lock:
-            self._conn.execute("SELECT 1").fetchone()
+        self._conn.execute("SELECT 1").fetchone()
         return True
 
 
@@ -94,6 +127,7 @@ class AuditSink(Protocol):
 class SqliteAuditSink:
     def __init__(self, path: str | Path) -> None:
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
         self._lock = threading.Lock()

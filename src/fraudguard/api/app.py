@@ -31,7 +31,7 @@ from fraudguard.features.definitions import (
     TransactionRequest,
     compute_features,
 )
-from fraudguard.features.history import CardSummary, HistoryRecord, SqliteHistoryStore
+from fraudguard.features.history import CardSummary, SqliteHistoryStore
 from fraudguard.models.artifacts import ArtifactError, load_bundle
 from fraudguard.policy.costs import APPROVE, REVIEW, CostParams, Multipliers, decide
 from fraudguard.policy.reasons import reason_codes
@@ -296,20 +296,15 @@ def create_app(
             "inference_ms": round(inference_ms, 3),
         }
         created_at = datetime.now(UTC).isoformat()
-        api_store.put_decision(req.transaction_id, request_hash, response, created_at)
         with contextlib.suppress(Exception):
-            history.append(
-                HistoryRecord(
-                    transaction_id=req.transaction_id,
-                    card_token=req.card_token,
-                    timestamp=pd.Timestamp(ts),
-                    amount=req.amount,
-                    merchant_id=req.merchant_id,
-                    merchant_category=category,
-                    merch_lat=req.merchant_lat,
-                    merch_long=req.merchant_long,
-                    decision=decision,
-                )
+            api_store.put_decision_and_history(
+                req.transaction_id, request_hash, response, created_at,
+                (
+                    req.transaction_id, req.card_token,
+                    pd.Timestamp(ts).tz_convert("UTC").isoformat(),
+                    req.amount, req.merchant_id, category,
+                    req.merchant_lat, req.merchant_long, decision,
+                ),
             )
         audit.enqueue({**response, "created_at": created_at, "request_hash": request_hash})
         metrics.record(decision, degraded, inference_ms)
@@ -319,6 +314,11 @@ def create_app(
     app.state.api_store = api_store
     app.state.history = history
     return app
+
+
+def make_app() -> FastAPI:
+    """Uvicorn factory (multi-worker): config from environment."""
+    return create_app(ApiConfig.from_env())
 
 
 def main() -> None:
